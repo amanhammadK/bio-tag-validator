@@ -1,292 +1,179 @@
-# XLM-RoBERTa NER
+# bio-tag-validator
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![PyTorch 2.0+](https://img.shields.io/badge/pytorch-2.0+-EE4C2C.svg?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![HuggingFace](https://img.shields.io/badge/huggingface-transformers-FFD21E.svg?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/docs/transformers)
-[![MLflow](https://img.shields.io/badge/mlflow-tracking-0194E2.svg?style=for-the-badge&logo=mlflow&logoColor=white)](https://mlflow.org/)
-[![License](https://img.shields.io/badge/license-commercial-FF6B6B.svg?style=for-the-badge)](LICENSE)
+Zero-dependency NER sequence-labeling corpus validator, converter, and evaluator for CoNLL BIO/BIOES files and character-offset span JSONL datasets.
 
-> Production-grade multilingual Named Entity Recognition system using XLM-RoBERTa with cross-lingual transfer learning, relationship extraction, and coreference resolution.
-
----
-
-## Overview
-
-XLM-RoBERTa NER is a comprehensive named entity recognition pipeline that extracts entities, relationships, and coreferences from multilingual text. It combines HuggingFace's XLM-RoBERTa model with a custom rule-based extraction engine supporting 9 entity types across multiple languages.
-
-### Key Features
-
-- **Multilingual NER** -- XLM-RoBERTa embeddings with cross-lingual transfer learning
-- **9 Entity Types** -- PERSON, ORG, LOCATION, DATE, MONEY, PRODUCT, EVENT, WORK_OF_ART, LANGUAGE
-- **Relationship Extraction** -- Automatic detection of entity-to-entity relationships
-- **Coreference Resolution** -- Pronoun-antecedent linking across sentences
-- **Language Detection** -- Automatic identification of 11+ languages
-- **MCP Server** -- Tool-based entity extraction for AI agent workflows
-- **MLflow Integration** -- Experiment tracking and model versioning
-- **Batch Processing** -- Efficient multi-document entity extraction
-
----
+`bio-tag-validator` catches structural annotation defects before training or evaluation: illegal tag transitions (`O -> I-PER`, `B-ORG -> I-LOC`), malformed or unclosed BIOES sequences, overlapping or zero-length character spans, leading/trailing whitespace and mid-word boundary drift, and severe label distribution imbalance. It also converts between CoNLL BIO, CoNLL BIOES, and character-span JSONL, and computes exact entity-level Precision, Recall, and F1 using CoNLL `seqeval` semantics without third-party runtime dependencies.
 
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                        Client Applications                       │
-│                     (CLI / API / MCP Clients)                     │
-└───────────────────────────┬──────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                     MCP Server (stdio)                            │
-│                   src/mcpServer.js                                │
-└───────────────────────────┬──────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                  Entity Extraction Pipeline                       │
-│                                                                   │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  ner.py / src/ner_model.py                                 │  │
-│  │  ├── Language Detection (11+ languages)                     │  │
-│  │  ├── Person Extraction (titles, suffixes, patterns)         │  │
-│  │  ├── Organization Extraction (keywords, patterns)           │  │
-│  │  ├── Location Extraction (addresses, geographic)            │  │
-│  │  ├── Date/Money/Product Extraction                          │  │
-│  │  ├── Relationship Extraction (co-occurrence)                │  │
-│  │  └── Coreference Resolution (pronoun linking)               │  │
-│  └────────────────────────────┬───────────────────────────────┘  │
-│                               │                                   │
-│  ┌────────────────────────────▼───────────────────────────────┐  │
-│  │            XLM-RoBERTa Token Classifier                     │  │
-│  │         (xlm-roberta-large, 9-label head)                   │  │
-│  └────────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                     MLflow Tracking                               │
-└──────────────────────────────────────────────────────────────────┘
+                     +----------------------------+
+ CoNLL (BIO / BIOES) |         parsers.py         | Character-Span JSONL
+  (columns, comments,|  parse_conll / parse_span  |  (dict spans or
+   -DOCSTART-, TSV)  +-------------+--------------+   [start, end, label])
+                                   |
+           +-----------------------+-----------------------+
+           v                       v                       v
++--------------------+  +---------------------+  +--------------------+
+|    validator.py    |  |    converter.py     |  |    evaluator.py    |
+| - BIO transitions  |  | - BIO <-> BIOES     |  | - Exact chunk match|
+| - BIOES closure    |  | - CoNLL <-> JSONL   |  | - Default & strict |
+| - Span geometry    |  | - Token offset align|  |   seqeval scoring  |
+| - Whitespace/drift |  |   (strict / expand) |  | - Micro/Macro/Wtd  |
+| - Label imbalance  |  +----------+----------+  +---------+----------+
++---------+----------+             |                       |
+          |                        v                       |
+          +------------->+-------------------+             |
+                         |    reporter.py    |<------------+
+                         | Text tables / JSON|
+                         +-------------------+
 ```
-
----
-
-## Performance
-
-| Metric | Value |
-|---|---|
-| F1 Score | ~0.88 |
-| Precision | ~0.89 |
-| Recall | ~0.87 |
-| Token Accuracy | ~95% |
-| Inference Latency | <100ms per sentence |
-| Supported Languages | 11+ |
-
-### Entity Type Coverage
-
-| Entity Type | Description |
-|---|---|
-| `PERSON` | People's names, titles, suffixes |
-| `ORG` | Companies, institutions, agencies |
-| `LOCATION` | Addresses, cities, countries, geographic |
-| `DATE` | Temporal expressions, deadlines |
-| `MONEY` | Financial amounts, currencies |
-| `PRODUCT` | Product names, models, versions |
-| `EVENT` | Named events, conferences |
-| `WORK_OF_ART` | Books, films, creative works |
-| `LANGUAGE` | Language names and codes |
-
----
 
 ## Installation
 
-### From Source
+Requires Python 3.10 or newer. No external runtime packages are installed.
 
 ```bash
-git clone https://github.com/amanhammadK/xlm-roberta-ner.git
-cd xlm-roberta-ner
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install git+https://github.com/amanhammadK/bio-tag-validator.git
 ```
 
-### Docker
+For local development with test and lint tooling:
 
 ```bash
-docker build --target dev -t xlm-roberta-ner:dev .
-docker run -p 8080:8080 xlm-roberta-ner:latest
+git clone https://github.com/amanhammadK/bio-tag-validator.git
+cd bio-tag-validator
+pip install -e ".[dev]"
 ```
 
-### Requirements
+## CLI Usage
 
-- Python 3.11+
-- PyTorch 2.0+
-- 4 GB RAM minimum (8 GB+ recommended)
-- CUDA-compatible GPU (optional)
-
----
-
-## Quick Start
-
-### CLI Usage
+### 1. Validate CoNLL BIO/BIOES corpora
 
 ```bash
-python ner.py "Apple Inc. was founded by Steve Jobs in Cupertino, California."
+bio-tag-validator validate train.conll --scheme bio --allow-labels PER,ORG,LOC,MISC
 ```
 
-Output:
+Example output on a corpus with transition errors and label imbalance:
 
-```
-  ORG        Apple Inc.           0.9832
-  PERSON     Steve Jobs           0.9756
-  LOCATION   Cupertino            0.9645
-  LOCATION   California           0.9521
+```text
+Status:   INVALID (2 error(s), 1 warning(s))
+Format:   conll (scheme: bio)
+Summary:  12 record(s), 148 token(s), 19 entity(ies)
+
+ERROR   ILLEGAL_O_TO_I [L14 sent=1 tok=2]: Sentence 1 token 2 (line 14): illegal transition O -> I-PER
+ERROR   TYPE_MISMATCH_I [L29 sent=3 tok=5]: Sentence 3 token 5 (line 29): illegal type change B-ORG -> I-LOC
+WARNING RARE_LABEL: Entity label 'MISC' appears only 1 time(s), below minimum threshold 5
 ```
 
-### Python API
+Pass `--json` for CI pipelines or `--strict-warnings` to fail with exit code `1` on distribution warnings.
+
+### 2. Validate character-offset span JSONL
+
+```bash
+bio-tag-validator validate annotations.jsonl --tokenizer wordpunct
+```
+
+Example output catching whitespace boundary errors, mid-word offset drift, and overlapping spans:
+
+```text
+Status:   INVALID (3 error(s), 0 warning(s))
+Format:   jsonl (scheme: char-spans)
+Summary:  1 record(s), 6 token(s), 3 entity(ies)
+
+ERROR   TRAILING_WHITESPACE_SPAN [L1 sent=0 span=0]: Line 1 span[0] (0, 6) ends with whitespace: 'Alice '
+ERROR   MID_WORD_BOUNDARY_START [L1 sent=0 span=1]: Line 1 span[1] (19, 22) starts mid-word: 'ork'
+ERROR   OVERLAPPING_SPAN [L1 sent=0 span=2]: Line 1 span[2] (4, 13, 'LOC') overlaps with span[0] (0, 6, 'PER')
+```
+
+### 3. Convert between BIO, BIOES, and span JSONL
+
+```bash
+# CoNLL BIO -> CoNLL BIOES (fail on illegal transitions)
+bio-tag-validator convert train.conll --to bioes --strict -o train.bioes
+
+# CoNLL BIOES -> character-offset span JSONL
+bio-tag-validator convert train.bioes --to jsonl -o train.jsonl
+
+# Character-offset span JSONL -> CoNLL BIO (strict token alignment)
+bio-tag-validator convert train.jsonl --to bio --alignment strict --strict -o roundtrip.conll
+```
+
+### 4. Evaluate entity-level Precision, Recall, and F1
+
+Computes exact entity-level metrics following CoNLL `seqeval` semantics (default `conlleval` mode or `--strict` mode), supporting both CoNLL files and span JSONL files:
+
+```bash
+bio-tag-validator evaluate gold.conll pred.conll --min-f1 0.85
+```
+
+Example output:
+
+```text
+Format: conll | Scheme: bio | Mode: default (conlleval)
+Records: 200 | Gold entities: 412 | Pred entities: 405
+
+              precision     recall   f1-score   support
+-------------------------------------------------------
+LOC              0.9120     0.8976     0.9048       127
+MISC             0.8182     0.7826     0.8000        46
+ORG              0.8750     0.8889     0.8819       108
+PER              0.9457     0.9313     0.9385       131
+-------------------------------------------------------
+micro avg        0.9037     0.8883     0.8960       412
+macro avg        0.8877     0.8751     0.8813       412
+weighted avg     0.9038     0.8883     0.8959       412
+```
+
+### 5. Inspect corpus label distribution
+
+```bash
+bio-tag-validator stats train.conll --min-label-count 5
+```
+
+## Subcommand Reference
+
+| Subcommand | Purpose | Key Flags | Exit Codes |
+| :--- | :--- | :--- | :--- |
+| `validate <input>` | Check BIO/BIOES transitions, BIOES closure, span bounds/overlaps, alignment drift, and imbalance | `--format {auto,conll,jsonl}`, `--scheme {auto,bio,bioes}`, `--allow-labels`, `--imbalance-threshold`, `--min-label-count`, `--tokenizer`, `--no-token-alignment`, `--strict-warnings`, `--json` | `0` valid, `1` errors (or warnings with `--strict-warnings`), `2` I/O or CLI error |
+| `convert <input>` | Convert between CoNLL BIO, CoNLL BIOES, and character-span JSONL | `--from {auto,conll,jsonl}`, `--to {bio,bioes,jsonl}`, `--source-scheme`, `-o/--output`, `--tokenizer {wordpunct,whitespace}`, `--alignment {strict,expand}`, `--strict` | `0` success, `1` strict conversion error, `2` I/O or CLI error |
+| `evaluate <gold> <pred>` | Compute exact entity-level P/R/F1 (micro, macro, weighted, per-label) | `--format {auto,conll,jsonl}`, `--scheme {auto,bio,bioes}`, `--strict`, `--min-f1`, `--json` | `0` success, `1` micro F1 below `--min-f1`, `2` mismatch or I/O error |
+| `stats <input>` | Summarize record/token/entity counts, O-tag ratio, mean entity length, and imbalance ratio | `--format {auto,conll,jsonl}`, `--scheme`, `--min-label-count`, `--json` | `0` success, `2` I/O or CLI error |
+
+All CoNLL subcommands also accept `--token-col` (default `0`), `--tag-col` (default `-1`), and `--delimiter` (default whitespace; pass `"\t"` for TSV).
+
+## Python API
 
 ```python
-from ner import predict_entities
-
-entities = predict_entities("Dr. John Smith from Microsoft met with Sarah Johnson at Google.")
-for e in entities:
-    print(f"{e['entity']:10s} {e['word']:20s} {e['score']:.4f}")
-```
-
-### Advanced Extraction
-
-```python
-from src.ner_model import extract_entities
-
-result = extract_entities(
-    "Dr. John Smith from Microsoft met with Sarah Johnson at Google "
-    "in New York on January 15, 2024. He discussed the $5 million project."
+from bio_tag_validator import (
+    bio_to_bioes,
+    evaluate_sequences,
+    parse_conll,
+    validate_conll,
 )
 
-print(f"Entities: {result['total_entities']}")
-print(f"Language: {result['language_detected']}")
-print(f"Relationships: {len(result['relationships'])}")
-print(f"Coreferences: {len(result['coreferences'])}")
+sentences, parse_diags = parse_conll("Ada B-PER\nLovelace I-PER\nin O\nLondon B-LOC\n")
+report = validate_conll(sentences, scheme="bio", parse_diagnostics=parse_diags)
+assert report.valid
+
+bioes_tags = bio_to_bioes(sentences[0].tags, strict=True)
+# ['B-PER', 'E-PER', 'O', 'S-LOC']
+
+scores = evaluate_sequences(
+    [["B-PER", "I-PER", "O", "B-LOC"]],
+    [["B-PER", "I-PER", "O", "B-ORG"]],
+)
+print(round(scores.micro.f1, 4))  # 0.5
 ```
 
----
-
-## API Reference
-
-### `predict_entities(text, model_name=None)`
-
-Extracts named entities from text using the HuggingFace NER pipeline.
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `text` | `str` | -- | Input text for entity extraction |
-| `model_name` | `str` | `None` | HuggingFace model identifier |
-
-**Returns:** `List[Dict]`
-
-```python
-[
-    {"entity": "ORG", "word": "Apple Inc.", "score": 0.9832},
-    {"entity": "PERSON", "word": "Steve Jobs", "score": 0.9756}
-]
-```
-
-### `extract_entities(text, threshold=0.5)`
-
-Full extraction pipeline with relationships and coreferences.
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `text` | `str` | -- | Input text |
-| `threshold` | `float` | `0.5` | Confidence threshold for entities |
-
-**Returns:**
-
-```python
-{
-    "text": str,
-    "entities": List[Dict],       # All extracted entities
-    "relationships": List[Dict],  # Entity relationships
-    "coreferences": List[Dict],   # Pronoun-antecedent links
-    "language_detected": str,     # Detected language code
-    "model": str,                 # Model identifier
-    "total_entities": int         # Entity count
-}
-```
-
----
-
-## Training
+## Development and Testing
 
 ```bash
-python src/train.py
+ruff format --check src tests
+ruff check src tests
+pytest -q
+python -m bio_tag_validator --help
 ```
-
-| Parameter | Value |
-|---|---|
-| Base Model | `xlm-roberta-large` |
-| Labels | 9 (CoNLL format) |
-| Learning Rate | 2e-5 |
-| Batch Size | 2 |
-| Epochs | 1 |
-
----
-
-## MLflow Integration
-
-```bash
-export MLFLOW_TRACKING_URI=http://localhost:5000
-mlflow ui
-cp .env.example .env
-```
-
----
-
-## Project Structure
-
-```
-xlm-roberta-ner/
-├── src/
-│   ├── __init__.py
-│   ├── xlm_roberta_ner/
-│   │   └── model.py              # XLMRobertaNER nn.Module
-│   ├── ner_model.py              # Rule-based NER engine (430 lines)
-│   ├── data_loader.py            # Dataset utilities
-│   ├── inference.py              # Inference pipeline
-│   ├── train.py                  # Fine-tuning script
-│   ├── mcpServer.js              # MCP server
-│   ├── extractor.js              # JS entity extractor
-│   └── schemas.js                # MCP tool schemas
-├── ner.py                        # CLI entry point
-├── tests/                        # Test suite
-├── notebooks/                    # Jupyter notebooks
-├── requirements.txt
-├── Dockerfile
-├── mlflow.yaml
-└── README.md
-```
-
----
-
-## Testing
-
-```bash
-pytest tests/ -v
-npm test
-```
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
 
 ## License
 
-Commercial License. See [LICENSE](LICENSE) for details.
-
----
-
-<p align="center"><i>XLM-RoBERTa NER -- Enterprise ML Model v1.0.0</i></p>
+MIT License. See [LICENSE](LICENSE).
